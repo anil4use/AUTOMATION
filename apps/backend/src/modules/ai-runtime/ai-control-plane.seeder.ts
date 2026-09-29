@@ -158,6 +158,7 @@ function buildProviderDefs(): ProviderSeedDef[] {
       defaultModel: 'gemini-3.5-flash-lite',
       models: [
         { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', contextWindow: 1048576, isFree: true, recommended: true },
+        { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', contextWindow: 1048576, isFree: true },
         { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite', contextWindow: 1048576, isFree: true },
         { id: 'gemma-4-26b-a4b-it', label: 'Google Gemma 4 26B', contextWindow: 131072, isFree: true },
       ],

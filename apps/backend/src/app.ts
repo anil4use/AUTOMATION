@@ -10,7 +10,6 @@ import connectorRoutes from './modules/connectors/connector.routes';
 import aiAgentRoutes from './modules/ai-agent/ai-agent.routes';
 import executionRoutes from './modules/executions/execution.routes';
 import billingRoutes from './modules/billing/billing.routes';
-import logsRoutes from './modules/logs/logs.routes';
 import dashboardRoutes from './modules/dashboard/dashboard.routes';
 import whatsappAgentRoutes from './modules/whatsapp-agent/whatsapp-agent.routes';
 import webhookGatewayRoutes from './modules/webhooks/webhook-gateway.routes';
@@ -58,7 +57,8 @@ export function createApp() {
   app.use('/api/v1/ai-agent', aiAgentRoutes);
   app.use('/api/v1/executions', executionRoutes);
   app.use('/api/v1/billing', billingRoutes);
-  app.use('/api/v1/logs', logsRoutes);
+  // /logs is an alias for /executions — same controller (listLogs/getLogById/streamLiveLogs)
+  app.use('/api/v1/logs', executionRoutes);
   app.use('/api/v1/dashboard', dashboardRoutes);
 
   // Universal Webhook Catch Gateway

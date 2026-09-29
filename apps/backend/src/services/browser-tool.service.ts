@@ -3,6 +3,13 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { logger } from '../config/logger';
 import { env } from '../config/env';
 
+export interface BrowserLaunchOptions {
+  /** false launches a visible browser — needed to get past bot protection. */
+  headless?: boolean;
+  /** Playwright browser channel, e.g. 'chrome' for the installed Google Chrome. */
+  channel?: string;
+}
+
 export interface BrowserSessionEntry {
   client: Client;
   transport: StdioClientTransport;
@@ -43,11 +50,14 @@ export class BrowserToolService {
     }
   }
 
-  private async createMcpClient(): Promise<BrowserSessionEntry> {
-    const transport = new StdioClientTransport({
-      command: 'npx',
-      args: ['@playwright/mcp@latest', '--headless', '--isolated'],
-    });
+  private async createMcpClient(opts: BrowserLaunchOptions = {}): Promise<BrowserSessionEntry> {
+    // Bot protection (Indeed, Naukri) blocks headless Chromium but lets a real headed Chrome through,
+    // so scraping sessions opt out of --headless.
+    const args = ['@playwright/mcp@latest', '--isolated'];
+    if (opts.headless !== false) args.push('--headless');
+    if (opts.channel) args.push('--browser', opts.channel);
+
+    const transport = new StdioClientTransport({ command: 'npx', args });
 
     const client = new Client(
       { name: 'autoflow-browser', version: '1.0.0' },
@@ -61,7 +71,7 @@ export class BrowserToolService {
   /**
    * Obtains or creates an isolated MCP browser session for the given sessionId
    */
-  async getSession(sessionId: string): Promise<BrowserSessionEntry> {
+  async getSession(sessionId: string, opts: BrowserLaunchOptions = {}): Promise<BrowserSessionEntry> {
     const sId = sessionId || 'default_session';
     const existing = this.sessions.get(sId);
     if (existing) {
@@ -81,7 +91,7 @@ export class BrowserToolService {
     }
 
     try {
-      const entry = await this.createMcpClient();
+      const entry = await this.createMcpClient(opts);
       this.sessions.set(sId, entry);
       return entry;
     } catch (err: any) {
@@ -131,9 +141,10 @@ export class BrowserToolService {
     sessionId: string,
     toolName: string,
     args: Record<string, any> = {},
-    timeoutMs: number = 30000
+    timeoutMs: number = 30000,
+    launchOpts: BrowserLaunchOptions = {}
   ): Promise<any> {
-    const entry = await this.getSession(sessionId);
+    const entry = await this.getSession(sessionId, launchOpts);
     const hardLimitMs = Math.min(timeoutMs, 60000); // 60s hard cap
 
     const actionPromise = entry.client.callTool({ name: toolName, arguments: args });

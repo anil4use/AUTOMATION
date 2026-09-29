@@ -1,6 +1,10 @@
 import { LocalStorageFileModel } from '@automation/database';
 import * as fs from 'fs';
 import * as path from 'path';
+import { Readable } from 'stream';
+
+// Hard ceiling for a single upload. Streamed to disk, so this is a policy limit, not a memory limit.
+export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 
 const getVaultDirectory = (): string => {
   let rootDir = process.cwd();
@@ -32,11 +36,53 @@ const getMimeType = (fileName: string): string => {
     '.svg': 'image/svg+xml',
     '.zip': 'application/zip',
     '.xml': 'application/xml',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.ico': 'image/x-icon',
+    '.avif': 'image/avif',
+    '.heic': 'image/heic',
+    '.mp4': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.webm': 'video/webm',
+    '.m4v': 'video/mp4',
+    '.avi': 'video/x-msvideo',
+    '.mkv': 'video/x-matroska',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+    '.flac': 'audio/flac',
+    '.aac': 'audio/aac',
+    '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.rtf': 'application/rtf',
   };
   return mimeMap[ext] || 'application/octet-stream';
 };
 
+/** Upload categories and what each one accepts. Resumes are PDF/Word only. */
+export const UPLOAD_CATEGORIES = {
+  general: { label: 'All Docs', extensions: null as string[] | null },
+  resume: { label: 'Resume Docs', extensions: ['.pdf', '.doc', '.docx'] },
+};
+
+export type UploadCategory = keyof typeof UPLOAD_CATEGORIES;
+
 export class StorageService {
+  /** Throws a 415 when the file type is not allowed for the category. */
+  static assertAllowed(category: UploadCategory, fileName: string) {
+    const allowed = UPLOAD_CATEGORIES[category]?.extensions;
+    if (!allowed) return;
+    const ext = path.extname(fileName).toLowerCase();
+    if (!allowed.includes(ext)) {
+      const err: any = new Error(
+        `Only ${allowed.join(', ')} files can be uploaded as a resume (received '${ext || 'no extension'}')`
+      );
+      err.statusCode = 415;
+      throw err;
+    }
+  }
+
   /**
    * Scan disk storage/data-vault recursively and sync any untracked disk files to MongoDB LocalStorageFileModel
    */
@@ -116,12 +162,106 @@ export class StorageService {
   }
 
   /**
+   * Absolute disk path for a vault record, or null when it only lives in MongoDB
+   */
+  static resolveDiskPath(file: { storagePath?: string; fileName?: string }): string | null {
+    const rel = file.storagePath || file.fileName;
+    if (!rel) return null;
+    const fullPath = path.resolve(getVaultDirectory(), rel);
+    if (!fullPath.startsWith(getVaultDirectory())) return null; // no path traversal outside the vault
+    return fs.existsSync(fullPath) && fs.statSync(fullPath).isFile() ? fullPath : null;
+  }
+
+  /**
+   * Persist an uploaded file (any type) to the disk vault + MongoDB index.
+   * The payload is streamed straight to disk — never buffered in memory.
+   */
+  static async saveUploadedFile(
+    orgId: string,
+    originalName: string,
+    source: Buffer | NodeJS.ReadableStream,
+    mimeType?: string,
+    category: UploadCategory = 'general'
+  ) {
+    const baseName = path.basename(originalName) || 'upload';
+    StorageService.assertAllowed(category, baseName);
+    const safeName = baseName.replace(/[^\w.\- ]+/g, '_');
+    const relPath = `uploads/${Date.now()}-${safeName}`;
+    const fullPath = path.join(getVaultDirectory(), relPath);
+
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+
+    const stream = Buffer.isBuffer(source) ? Readable.from(source) : source;
+    let sizeBytes: number;
+
+    try {
+      sizeBytes = await new Promise<number>((resolve, reject) => {
+        const out = fs.createWriteStream(fullPath);
+        let written = 0;
+
+        stream.on('data', (chunk: Buffer) => {
+          written += chunk.length;
+          if (written > MAX_UPLOAD_BYTES) {
+            const err: any = new Error(
+              `File exceeds the ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB upload limit`
+            );
+            err.statusCode = 413;
+            (stream as any).destroy?.();
+            out.destroy();
+            reject(err);
+          }
+        });
+
+        stream.on('error', reject);
+        out.on('error', reject);
+        out.on('finish', () => resolve(written));
+        stream.pipe(out);
+      });
+    } catch (err) {
+      try {
+        fs.unlinkSync(fullPath); // drop the partial write
+      } catch {}
+      throw err;
+    }
+
+    const resolvedMime = mimeType && mimeType !== 'application/octet-stream' ? mimeType : getMimeType(baseName);
+    const isText = /^(text\/|application\/(json|xml|javascript|x-ndjson))/.test(resolvedMime);
+
+    return LocalStorageFileModel.create({
+      organizationId: orgId,
+      fileName: baseName,
+      format: path.extname(baseName).toLowerCase().replace(/^\./, '') || 'binary',
+      mimeType: resolvedMime,
+      sizeBytes,
+      // Binary/large payloads stay on disk only — download streams from storagePath
+      fileContent:
+        isText && sizeBytes < 5 * 1024 * 1024
+          ? fs.readFileSync(fullPath, 'utf-8')
+          : '[Binary file — use download]',
+      storagePath: relPath,
+      version: 'v1.0',
+      metadata: { source: 'upload', category, originalName, subfolder: 'uploads' },
+    });
+  }
+
+  /**
    * List saved vault files for organization with format & search filters
    */
-  static async listFiles(orgId: string, options: { search?: string; format?: string; limit?: number; offset?: number }) {
+  static async listFiles(
+    orgId: string,
+    options: { search?: string; format?: string; source?: string; category?: string; limit?: number; offset?: number }
+  ) {
     await this.syncDiskVaultFiles(orgId);
 
     const filter: any = { organizationId: orgId };
+
+    if (options.source) {
+      filter['metadata.source'] = options.source;
+    }
+
+    if (options.category) {
+      filter['metadata.category'] = options.category;
+    }
 
     if (options.search) {
       filter.$or = [

@@ -15,18 +15,21 @@ export class GeminiAdapter extends BaseAIAdapter {
     const url = `${this.baseUrl}/models/${options.model}:generateContent?key=${apiKey}`;
 
     const contents = [];
+    const parts: any[] = [];
+
+    // Gemini reads PDFs/images natively when the bytes are sent inline
+    for (const file of options.files || []) {
+      parts.push({ inline_data: { mime_type: file.mimeType, data: file.data } });
+    }
+
     if (options.userMessage) {
-      contents.push({
-        role: 'user',
-        parts: [{ text: options.userMessage }],
-      });
+      parts.push({ text: options.userMessage });
     } else {
       // If no user message is provided, put system prompt in user message for fallback
-      contents.push({
-        role: 'user',
-        parts: [{ text: options.systemPrompt }],
-      });
+      parts.push({ text: options.systemPrompt });
     }
+
+    contents.push({ role: 'user', parts });
 
     const body: any = {
       contents,

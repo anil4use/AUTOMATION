@@ -1,3 +1,9 @@
+export interface InlineFile {
+  mimeType: string;
+  /** Base64 encoded file bytes. */
+  data: string;
+}
+
 export interface ExecutionOptions {
   model: string;
   systemPrompt: string;
@@ -5,6 +11,8 @@ export interface ExecutionOptions {
   temperature?: number;
   maxTokens?: number;
   structuredOutput?: boolean;
+  /** Documents sent alongside the prompt. Only adapters that support it use this. */
+  files?: InlineFile[];
 }
 
 export interface ExecutionResult {
