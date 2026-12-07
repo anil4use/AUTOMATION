@@ -1,11 +1,21 @@
 import { Response, NextFunction } from 'express';
 import { StorageService, UPLOAD_CATEGORIES, UploadCategory } from './storage.service';
-import { ResumeAnalyzerService } from './resume-analyzer.service';
-import { JobScraperService, SUPPORTED_PLATFORMS } from './job-scraper.service';
-import { ResumeTailorService } from './resume-tailor.service';
-import { ResumeBuilderService } from './resume-builder.service';
+import { AppError } from '../../shared/errors/app.error';
 import { AuthenticatedRequest } from '../../shared/types/common.types';
 import { sendResponse } from '../../shared/utils/response';
+
+function loadResumeService(modulePath: string) {
+  let resolved: string;
+  try {
+    resolved = require.resolve(modulePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') {
+      throw new AppError('This résumé feature is unavailable in this installation.', 503);
+    }
+    throw error;
+  }
+  return require(resolved);
+}
 
 export class StorageController {
   static async listFiles(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -76,6 +86,7 @@ export class StorageController {
   static async analyzeResume(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     try {
       const orgId = req.user?.organizationId || 'default-org';
+      const { ResumeAnalyzerService } = loadResumeService('./resume-analyzer.service');
       const analysis = await ResumeAnalyzerService.analyze(req.params.fileId, orgId);
       return sendResponse(res, 200, true, analysis, 'Resume keywords extracted');
     } catch (err) {
@@ -89,6 +100,7 @@ export class StorageController {
       const { query, location, platforms } = req.body || {};
 
       const requested: string[] | undefined = Array.isArray(platforms) && platforms.length ? platforms : undefined;
+      const { JobScraperService, SUPPORTED_PLATFORMS } = loadResumeService('./job-scraper.service');
       const unknown = (requested || []).filter((p) => !SUPPORTED_PLATFORMS.includes(p));
       if (unknown.length) {
         return sendResponse(res, 400, false, null, `Unsupported platform(s): ${unknown.join(', ')}`);
@@ -114,6 +126,7 @@ export class StorageController {
         return sendResponse(res, 400, false, null, 'A job with at least a title is required');
       }
 
+      const { ResumeTailorService } = loadResumeService('./resume-tailor.service');
       const tailored = await ResumeTailorService.tailor(req.params.fileId, orgId, {
         platform: String(job.platform || 'manual'),
         title: String(job.title),
@@ -138,6 +151,7 @@ export class StorageController {
         return sendResponse(res, 400, false, null, 'A job with at least a title is required');
       }
 
+      const { ResumeBuilderService } = loadResumeService('./resume-builder.service');
       const built = await ResumeBuilderService.build(req.params.fileId, orgId, {
         platform: String(job.platform || 'manual'),
         title: String(job.title),

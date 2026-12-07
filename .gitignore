@@ -39,3 +39,4 @@ tmp/
 
 # local storage
 storage
+!apps/backend/src/modules/storage/
